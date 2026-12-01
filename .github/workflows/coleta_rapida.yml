@@ -1,0 +1,29 @@
+name: Coleta rápida (novidades)
+
+on:
+  schedule:
+    - cron: "7 * * * *"      # todo início de hora (minuto 7)
+  workflow_dispatch:          # permite rodar à mão pelo botão "Run workflow"
+
+concurrency:
+  group: coleta-licitaone     # só uma coleta por vez (rápida e completa não se atropelam)
+  cancel-in-progress: false
+
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Coletar novidades do PNCP
+        working-directory: robo
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python robo.py rapida --alvo remote
