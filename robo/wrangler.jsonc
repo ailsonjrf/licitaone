@@ -1,0 +1,7 @@
+{
+  "name": "licitaone-robo",
+  "compatibility_date": "2026-11-01",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "licitaone-teste", "database_id": "4d529d52-66b0-4f57-9277-542156668fa8" }
+  ]
+}

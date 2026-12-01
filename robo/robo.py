@@ -1,0 +1,358 @@
+"""Robô de coleta do LicitaOne na nuvem.
+
+Busca no PNCP as licitações com propostas abertas e grava só o que é novo ou mudou no banco D1.
+Mesmas regras do coletor do Mac (coletor.py), com a trava de segurança contra falhas do PNCP.
+
+Uso:
+    python robo.py rapida   --alvo remote     # novidades desde a última coleta (poucos minutos)
+    python robo.py completa --alvo remote     # varre todas as UFs e modalidades (cerca de 1 hora)
+    --alvo local grava no banco de teste do computador (nunca na nuvem).
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent
+sys.path.insert(0, str(AQUI))
+import texto  # corretor de textos do LicitaOne (usa dados/vocabulario.json)
+
+# ---------------------------------------------------------------- configuração
+BANCO = "licitaone-teste"
+UFS = ["AC", "AL", "AM", "AP", "BA", "CE", "DF", "ES", "GO", "MA", "MG", "MS", "MT", "PA",
+       "PB", "PE", "PI", "PR", "RJ", "RN", "RO", "RR", "RS", "SC", "SE", "SP", "TO"]
+MODALIDADES = [6, 8, 4]
+MODALIDADES_NOMES = {4: "Concorrência - Eletrônica", 6: "Pregão - Eletrônico", 8: "Dispensa"}
+TAMANHO_PAGINA = 50
+WORKERS = 3
+DIAS_A_FRENTE = 365
+LIMITE_LINHAS = 15000     # trava: se uma coleta quiser gravar mais que isso, algo está errado
+URL_PROPOSTA = "https://pncp.gov.br/api/consulta/v1/contratacoes/proposta"
+URL_ATUALIZACAO = "https://pncp.gov.br/api/consulta/v1/contratacoes/atualizacao"
+USER_AGENT = "monitor-licitacoes/0.1"
+WRANGLER = os.environ.get("WRANGLER", "npx --yes wrangler@4").split()
+
+
+def agora_br():
+    """Horário de Brasília (UTC-3), o mesmo usado no banco."""
+    return (datetime.now(timezone.utc) - timedelta(hours=3)).replace(tzinfo=None)
+
+
+def iso(d):
+    return d.isoformat(timespec="seconds")
+
+
+def log(msg):
+    print(f"[{agora_br():%H:%M:%S}] {msg}", flush=True)
+
+
+# ---------------------------------------------------------------- ritmo e PNCP
+class Ritmo:
+    """Ao primeiro 429 todas as threads param juntas (30s, 60s, 120s... até 5 min)."""
+    INTERVALO, PAUSAS = 0.6, [30, 60, 120, 240, 300]
+
+    def __init__(self):
+        self.trava, self.ultima, self.pausa_ate, self.nivel = threading.Lock(), 0.0, 0.0, 0
+
+    def aguardar_vez(self):
+        while True:
+            with self.trava:
+                agora = time.monotonic()
+                livre = max(self.pausa_ate, self.ultima + self.INTERVALO)
+                if agora >= livre:
+                    self.ultima = agora
+                    return
+                falta = livre - agora
+            time.sleep(min(falta, 5))
+
+    def sucesso(self):
+        with self.trava:
+            self.nivel = 0
+
+    def bloqueado(self, retry_after=None):
+        with self.trava:
+            if time.monotonic() < self.pausa_ate:
+                return
+            pausa = retry_after or self.PAUSAS[min(self.nivel, len(self.PAUSAS) - 1)]
+            self.nivel += 1
+            self.pausa_ate = time.monotonic() + pausa
+        log(f"PNCP pediu calma (HTTP 429): pausando todas as consultas por {pausa}s")
+
+
+ritmo = Ritmo()
+
+
+def http_json(url, tentativas=4, timeout=90, tentativas_429=8):
+    espera, falhas, bloqueios, erro = 5, 0, 0, ""
+    while True:
+        ritmo.aguardar_vez()
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                corpo = r.read()
+                ritmo.sucesso()
+                return None if r.status == 204 or not corpo else json.loads(corpo.decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                bloqueios += 1
+                if bloqueios > tentativas_429:
+                    raise RuntimeError(f"PNCP seguiu bloqueando (429) após {tentativas_429} pausas")
+                ra = e.headers.get("Retry-After", "")
+                ritmo.bloqueado(int(ra) if ra.isdigit() else None)
+                continue
+            if e.code < 500:
+                return None
+            erro = f"HTTP {e.code}"
+        except Exception as e:
+            erro = type(e).__name__
+        falhas += 1
+        if falhas >= tentativas:
+            raise RuntimeError(f"{erro} após {tentativas} tentativas")
+        time.sleep(espera)
+        espera = min(espera * 2, 60)
+
+
+# ---------------------------------------------------------------- banco D1 (via wrangler)
+class D1:
+    def __init__(self, alvo, pasta):
+        self.alvo, self.pasta = alvo, pasta
+
+    def _rodar(self, extra):
+        cmd = WRANGLER + ["d1", "execute", BANCO, "--remote" if self.alvo == "remote" else "--local",
+                          "--yes", "--json"] + extra
+        r = subprocess.run(cmd, cwd=self.pasta, capture_output=True, text=True, timeout=900)
+        saida = r.stdout
+        i = saida.find("[")
+        if r.returncode != 0 or i < 0:
+            raise RuntimeError(f"wrangler falhou ({r.returncode}): {(r.stderr or saida)[-600:]}")
+        return json.loads(saida[i:])
+
+    def consultar(self, sql):
+        return self._rodar(["--command", sql])[0]["results"]
+
+    def executar_arquivo(self, caminho):
+        res = self._rodar(["--file", str(caminho)])
+        return sum((b.get("meta") or {}).get("rows_written", 0) for b in res)
+
+
+def q(v):
+    """Valor como literal SQL (texto entre aspas, dobradas por dentro)."""
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    return "'" + str(v).replace("\x00", "").replace("'", "''") + "'"
+
+
+# ---------------------------------------------------------------- linha da licitação
+COLUNAS = ["pncp_id", "cnpj", "ano", "seq", "objeto", "orgao", "unidade", "municipio", "uf", "modalidade_id",
+           "modalidade", "modo_disputa", "valor_estimado", "srp", "abertura", "encerramento", "situacao",
+           "link_origem", "amparo", "publicacao", "atualizacao", "objeto_frase", "orgao_frase", "unidade_frase"]
+
+
+def montar_linha(item):
+    org, un = item.get("orgaoEntidade") or {}, item.get("unidadeOrgao") or {}
+    objeto = texto.corrigir((item.get("objetoCompra") or "").strip())
+    orgao, unidade = texto.corrigir(org.get("razaoSocial")), texto.corrigir(un.get("nomeUnidade"))
+    return {
+        "pncp_id": item["numeroControlePNCP"], "cnpj": org.get("cnpj"), "ano": item.get("anoCompra"),
+        "seq": item.get("sequencialCompra"), "objeto": objeto, "orgao": orgao, "unidade": unidade,
+        "municipio": un.get("municipioNome"), "uf": un.get("ufSigla"), "modalidade_id": item.get("modalidadeId"),
+        "modalidade": item.get("modalidadeNome"), "modo_disputa": item.get("modoDisputaNome"),
+        "valor_estimado": item.get("valorTotalEstimado") or None,   # 0 no PNCP = sigiloso ou não informado
+        "srp": 1 if item.get("srp") else 0, "abertura": item.get("dataAberturaProposta"),
+        "encerramento": item.get("dataEncerramentoProposta"), "situacao": item.get("situacaoCompraNome"),
+        "link_origem": item.get("linkSistemaOrigem"), "amparo": (item.get("amparoLegal") or {}).get("nome"),
+        "publicacao": item.get("dataPublicacaoPncp"),
+        "atualizacao": item.get("dataAtualizacaoGlobal") or item.get("dataAtualizacao"),
+        "objeto_frase": texto.caixa_frase(objeto), "orgao_frase": texto.caixa_nome(orgao),
+        "unidade_frase": texto.caixa_nome(unidade),
+    }
+
+
+def comandos(linha, novo, agora):
+    """SQL para gravar uma licitação: nova (insere) ou alterada (atualiza). O índice de busca só ganha
+    a versão nova; a antiga fica (a busca usa IN, então duplicata não repete resultado)."""
+    fts = ("INSERT INTO contratacoes_fts (pncp_id, objeto, orgao, unidade, municipio) VALUES "
+           f"({q(linha['pncp_id'])},{q(linha['objeto'])},{q(linha['orgao'])},{q(linha['unidade'])},{q(linha['municipio'])});")
+    if novo:
+        cols = COLUNAS + ["primeiro_visto", "ultimo_visto"]
+        vals = [linha[c] for c in COLUNAS] + [agora, agora]
+        return [f"INSERT OR IGNORE INTO contratacoes ({','.join(cols)}) VALUES ({','.join(q(v) for v in vals)});", fts]
+    sets = ",".join(f"{c}={q(linha[c])}" for c in COLUNAS if c != "pncp_id")
+    return [f"UPDATE contratacoes SET {sets},ultimo_visto={q(agora)} WHERE pncp_id={q(linha['pncp_id'])};", fts]
+
+
+# ---------------------------------------------------------------- coleta
+def baixar_combinacao(uf, modalidade, data_final, receber):
+    pagina, consultas, total = 1, 0, 0
+    while True:
+        params = {"dataFinal": data_final, "codigoModalidadeContratacao": modalidade,
+                  "pagina": pagina, "tamanhoPagina": TAMANHO_PAGINA, "uf": uf}
+        try:
+            dados = http_json(f"{URL_PROPOSTA}?{urllib.parse.urlencode(params)}")
+        except RuntimeError as e:
+            raise RuntimeError(f"página {pagina}: {e} ({total} registros já recebidos)") from None
+        consultas += 1
+        if not dados or not dados.get("data"):
+            break
+        receber(dados["data"])
+        total += len(dados["data"])
+        if dados.get("paginasRestantes", 0) <= 0:
+            break
+        pagina += 1
+    return total, consultas
+
+
+def coletar_completa(recebidos):
+    data_final = (agora_br() + timedelta(days=DIAS_A_FRENTE)).strftime("%Y%m%d")
+    combos = [(uf, m) for m in MODALIDADES for uf in UFS]
+    trava, consultas, falhas = threading.Lock(), 0, []
+
+    def receber(itens):
+        with trava:
+            for it in itens:
+                recebidos[it["numeroControlePNCP"]] = it
+
+    def rodada(lista, workers, rotulo):
+        nonlocal consultas
+        ruins = []
+        log(f"{rotulo}: {len(lista)} combinações (UF × modalidade)...")
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futuros = {pool.submit(baixar_combinacao, uf, m, data_final, receber): (uf, m) for uf, m in lista}
+            for i, fut in enumerate(as_completed(futuros), 1):
+                uf, m = futuros[fut]
+                try:
+                    total, n = fut.result()
+                    consultas += n
+                    log(f"[{i}/{len(lista)}] {uf} {MODALIDADES_NOMES.get(m, m)}: {total} registros")
+                except Exception as e:
+                    ruins.append((uf, m, str(e)))
+                    log(f"[{i}/{len(lista)}] {uf} {MODALIDADES_NOMES.get(m, m)}: ERRO {e}")
+        return ruins
+
+    ruins = rodada(combos, WORKERS, "Coleta")
+    if ruins:
+        log("Aguardando 60s antes da repescagem...")
+        time.sleep(60)
+        ruins = rodada([(uf, m) for uf, m, _ in ruins], 1, "Repescagem")
+    falhas = [f"{uf}/{m}: {e}" for uf, m, e in ruins]
+    return consultas, falhas, "nacional" if not falhas else "parcial"
+
+
+def coletar_rapida(recebidos, estado, agora):
+    ultima = estado["ultima"]
+    hoje = agora_br()
+    desde = max(datetime.fromisoformat(ultima), hoje - timedelta(days=7)) if ultima else hoje - timedelta(days=1)
+    consultas, falhas = 0, []
+    log(f"Busca de novidades desde {desde:%d/%m %H:%M}...")
+    for m in MODALIDADES:
+        pagina, vistos, aproveitados = 1, 0, 0
+        try:
+            while True:
+                params = {"dataInicial": desde.strftime("%Y%m%d"), "dataFinal": hoje.strftime("%Y%m%d"),
+                          "codigoModalidadeContratacao": m, "pagina": pagina, "tamanhoPagina": TAMANHO_PAGINA}
+                dados = http_json(f"{URL_ATUALIZACAO}?{urllib.parse.urlencode(params)}")
+                consultas += 1
+                if not dados or not dados.get("data"):
+                    break
+                for it in dados["data"]:
+                    vistos += 1
+                    enc = it.get("dataEncerramentoProposta")
+                    if (enc and enc >= agora) or it.get("numeroControlePNCP") in estado["ids"]:
+                        recebidos[it["numeroControlePNCP"]] = it
+                        aproveitados += 1
+                if dados.get("paginasRestantes", 0) <= 0:
+                    break
+                pagina += 1
+            log(f"{MODALIDADES_NOMES.get(m, m)}: {vistos} alteradas no PNCP, {aproveitados} aproveitadas")
+        except Exception as e:
+            falhas.append(f"{m}: {e}")
+            log(f"{MODALIDADES_NOMES.get(m, m)}: ERRO {e}")
+    return consultas, falhas, "nacional"
+
+
+def principal():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("tipo", choices=["rapida", "completa"])
+    ap.add_argument("--alvo", choices=["remote", "local"], required=True)
+    ap.add_argument("--pasta-wrangler", default=str(AQUI), help="pasta com o wrangler.jsonc")
+    a = ap.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    caixa = AQUI / "dados" / "caixa.json"
+    if caixa.exists():
+        texto._caixa.update(json.loads(caixa.read_text(encoding="utf-8")))
+    d1 = D1(a.alvo, a.pasta_wrangler)
+
+    inicio = iso(agora_br())
+    agora = inicio
+    log(f"Lendo o estado atual do banco ({a.alvo})...")
+    existentes = {r["pncp_id"]: r["atualizacao"] for r in d1.consultar("SELECT pncp_id, atualizacao FROM contratacoes")}
+    ultima = (d1.consultar("SELECT max(inicio) m FROM coletas WHERE erros = 0") or [{}])[0].get("m")
+    log(f"{len(existentes)} licitações no banco; última coleta: {ultima}")
+    estado = {"ids": existentes, "ultima": ultima}
+
+    recebidos = {}
+    if a.tipo == "completa":
+        consultas, falhas, abrangencia = coletar_completa(recebidos)
+    else:
+        consultas, falhas, abrangencia = coletar_rapida(recebidos, estado, agora)
+    log(f"Recebidas do PNCP: {len(recebidos)} licitações em {consultas} consultas, {len(falhas)} falhas.")
+
+    # Trava de segurança: coleta que não trouxe nada e teve falha não grava nada.
+    if not recebidos and falhas:
+        log("O PNCP não respondeu. Nada foi gravado e o banco ficou como estava.")
+        sys.exit(1)
+
+    novos = alterados = 0
+    stmts = []
+    for pid, it in recebidos.items():
+        linha = montar_linha(it)
+        if pid not in existentes:
+            novos += 1
+            stmts += comandos(linha, True, agora)
+        elif existentes[pid] != linha["atualizacao"]:
+            alterados += 1
+            stmts += comandos(linha, False, agora)
+    log(f"Para gravar: {novos} novas, {alterados} alteradas.")
+    if novos + alterados > LIMITE_LINHAS:
+        log(f"Trava de segurança: {novos + alterados} linhas passam do limite de {LIMITE_LINHAS}. Nada foi gravado.")
+        sys.exit(1)
+
+    escritas = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for i in range(0, len(stmts), 4000):
+            arq = Path(tmp) / f"lote_{i // 4000 + 1}.sql"
+            arq.write_text("\n".join(stmts[i:i + 4000]) + "\n", encoding="utf-8")
+            escritas += d1.executar_arquivo(arq)
+            log(f"Lote {i // 4000 + 1} gravado.")
+    fim = iso(agora_br())
+    registro = ("INSERT INTO coletas (inicio, fim, novos, atualizados, consultas, erros, detalhe, tipo, abrangencia) VALUES "
+                f"({q(inicio)},{q(fim)},{novos},{alterados},{consultas},{len(falhas)},{q(chr(10).join(falhas))},"
+                f"{q('completa' if a.tipo == 'completa' else 'rapida')},{q(abrangencia)});")
+    with tempfile.TemporaryDirectory() as tmp:
+        arq = Path(tmp) / "coleta.sql"
+        arq.write_text(registro + "\n", encoding="utf-8")
+        escritas += d1.executar_arquivo(arq)
+    log(f"Concluído: {novos} novas, {alterados} alteradas, {len(falhas)} falhas, ~{escritas} gravações no D1.")
+    if a.tipo == "completa" and len(falhas) > 8:
+        log("Muitas combinações falharam: marcando a execução como com problema.")
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    principal()
