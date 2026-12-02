@@ -1,8 +1,7 @@
 name: Coleta rápida (novidades)
 
 on:
-  schedule:
-    - cron: "17 * * * *"      # todo início de hora (minuto 17)
+  # O horário é disparado pela Cloudflare (agente licitaone-agenda), porque o relógio do GitHub não rodou.
   workflow_dispatch:          # permite rodar à mão pelo botão "Run workflow"
 
 concurrency:
@@ -12,7 +11,7 @@ concurrency:
 jobs:
   coletar:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
