@@ -2,7 +2,7 @@ name: Coleta completa (varredura)
 
 on:
   schedule:
-    - cron: "37 */6 * * *"   # a cada 6 horas (minuto 37)
+    - cron: "47 */6 * * *"   # a cada 6 horas (minuto 47)
   workflow_dispatch:
 
 concurrency:
