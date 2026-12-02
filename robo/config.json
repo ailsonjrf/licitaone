@@ -1,0 +1,19 @@
+{
+  "uf_foco": "PA",
+  "ufs": [],
+  "modalidades": [
+    6,
+    8,
+    4
+  ],
+  "dias_a_frente": 365,
+  "tamanho_pagina": 50,
+  "workers": 3,
+  "porta": 8765,
+  "intervalo_rapido_minutos": 60,
+  "intervalo_completo_horas": 6,
+  "passado_dias_foco": 60,
+  "passado_dias_outros": 30,
+  "passado_outros_estados": true,
+  "passado_ligado": false
+}
