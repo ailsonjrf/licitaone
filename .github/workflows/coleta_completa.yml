@@ -1,8 +1,7 @@
 name: Coleta completa (varredura)
 
 on:
-  schedule:
-    - cron: "47 */6 * * *"   # a cada 6 horas (minuto 47)
+  # O horário é disparado pela Cloudflare (agente licitaone-agenda), porque o relógio do GitHub não rodou.
   workflow_dispatch:
 
 concurrency:
