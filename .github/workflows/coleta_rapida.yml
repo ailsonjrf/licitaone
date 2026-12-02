@@ -2,7 +2,7 @@ name: Coleta rápida (novidades)
 
 on:
   schedule:
-    - cron: "7 * * * *"      # todo início de hora (minuto 7)
+    - cron: "17 * * * *"      # todo início de hora (minuto 17)
   workflow_dispatch:          # permite rodar à mão pelo botão "Run workflow"
 
 concurrency:
