@@ -140,9 +140,79 @@ class D1:
     def consultar(self, sql):
         return self._rodar(["--command", sql])[0]["results"]
 
+    def executar_texto(self, sql):
+        with tempfile.TemporaryDirectory() as tmp:
+            arq = Path(tmp) / "ddl.sql"
+            arq.write_text(sql, encoding="utf-8")
+            return self.executar_arquivo(arq)
+
     def executar_arquivo(self, caminho):
         res = self._rodar(["--file", str(caminho)])
         return sum((b.get("meta") or {}).get("rows_written", 0) for b in res)
+
+
+DDL = """CREATE TABLE IF NOT EXISTS resumo (chave TEXT PRIMARY KEY, json TEXT, atualizado_em TEXT);
+CREATE TABLE IF NOT EXISTS cache_api (chave TEXT PRIMARY KEY, json TEXT, buscado_em TEXT);
+"""
+FAIXAS = ["Não informado", "Até R$ 50 mil", "R$ 50–200 mil", "R$ 200 mil–1 mi", "R$ 1–5 mi", "Acima de R$ 5 mi"]
+INATIVAS = ("Suspensa", "Revogada", "Anulada")
+
+
+def faixa(v):
+    if v is None:
+        return 0
+    return 1 if v < 50000 else 2 if v < 200000 else 3 if v < 1000000 else 4 if v < 5000000 else 5
+
+
+def calcular_resumo(linhas, agora_s, base):
+    """Números da tela inicial (os mesmos do /api/meta e /api/painel sem filtro), calculados aqui uma vez
+    por coleta, para o site não varrer a tabela inteira a cada visita."""
+    ab = agora_br()
+    em48 = iso(ab + timedelta(days=2))
+    ate31 = (ab + timedelta(days=31)).strftime("%Y-%m-%d")
+    ha1d = iso(ab - timedelta(days=1))
+    abertas = [r for r in linhas if (r.get("encerramento") or "") >= agora_s and (r.get("situacao") or "") not in INATIVAS]
+
+    def soma(rs):
+        return round(sum(r.get("valor_estimado") or 0 for r in rs), 2)
+
+    def agrupar(rs, chave):
+        g = {}
+        for r in rs:
+            g.setdefault(chave(r), []).append(r)
+        return g
+
+    ufs_meta = [{"uf": u, "n": len(rs)} for u, rs in sorted(agrupar(abertas, lambda r: r.get("uf")).items(), key=lambda t: str(t[0]))]
+    mods = agrupar(abertas, lambda r: r.get("modalidade_id"))
+    mods_meta = sorted(({"id": m, "nome": rs[0].get("modalidade"), "n": len(rs)} for m, rs in mods.items()), key=lambda d: -d["n"])
+    prazos = agrupar([r for r in abertas if r["encerramento"] < ate31 and r["encerramento"] >= agora_s],
+                     lambda r: r["encerramento"][:10])
+    faixas = agrupar(abertas, lambda r: faixa(r.get("valor_estimado")))
+    orgs = sorted(agrupar(abertas, lambda r: r.get("orgao")).items(), key=lambda t: (-len(t[1]), -soma(t[1])))[:8]
+    painel = {
+        "kpis": {"total": len(abertas), "valor": soma(abertas),
+                 "urgentes": sum(1 for r in abertas if r["encerramento"] <= em48),
+                 "novas": sum(1 for r in abertas if (r.get("primeiro_visto") or "") >= ha1d and (r.get("primeiro_visto") or "") > (base or "9999")),
+                 "sigilosas": sum(1 for r in abertas if r.get("valor_estimado") is None),
+                 "srp": sum(r.get("srp") or 0 for r in abertas),
+                 "fracassadas": sum(1 for r in abertas if r.get("res_status") == "fracassada"),
+                 "desertas": sum(1 for r in abertas if r.get("res_status") == "deserta"),
+                 "parciais": sum(1 for r in abertas if r.get("res_status") == "parcial")},
+        "prazos": [{"dia": d, "n": len(rs), "valor": soma(rs)} for d, rs in sorted(prazos.items())],
+        "modalidades": [{"id": m["id"], "nome": m["nome"], "n": m["n"], "valor": soma(mods[m["id"]])} for m in mods_meta],
+        "faixas": [{"id": f, "nome": FAIXAS[f], "n": len(rs), "valor": soma(rs)} for f, rs in sorted(faixas.items())],
+        "orgaos": [{"orgao": o, "uf": rs[0].get("uf"), "orgao_frase": rs[0].get("orgao_frase") or o, "n": len(rs), "valor": soma(rs)}
+                   for o, rs in orgs],
+        "ufs": [{"uf": u, "n": len(rs), "valor": soma(rs)} for u, rs in agrupar(abertas, lambda r: r.get("uf")).items()],
+        "municipios": [],
+    }
+    return {"abertas": len(abertas), "ufs": ufs_meta, "modalidades": mods_meta}, painel
+
+
+def sql_resumo(meta_base, painel, agora_s):
+    return "\n".join(
+        f"INSERT OR REPLACE INTO resumo (chave, json, atualizado_em) VALUES ({q(k)},{q(json.dumps(v, ensure_ascii=False))},{q(agora_s)});"
+        for k, v in (("meta_base", meta_base), ("painel", painel))) + "\nDELETE FROM cache_api;\n"
 
 
 def q(v):
@@ -288,6 +358,7 @@ def principal():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("tipo", choices=["rapida", "completa"])
     ap.add_argument("--alvo", choices=["remote", "local"], required=True)
+    ap.add_argument("--so-resumo", action="store_true", help="só recalcula o resumo da tela inicial (não consulta o PNCP)")
     ap.add_argument("--pasta-wrangler", default=str(AQUI), help="pasta com o wrangler.jsonc")
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
@@ -301,10 +372,21 @@ def principal():
     inicio = iso(agora_br())
     agora = inicio
     log(f"Lendo o estado atual do banco ({a.alvo})...")
-    existentes = {r["pncp_id"]: r["atualizacao"] for r in d1.consultar("SELECT pncp_id, atualizacao FROM contratacoes")}
+    d1.executar_texto(DDL)
+    todas = {r["pncp_id"]: r for r in d1.consultar(
+        "SELECT pncp_id, atualizacao, uf, modalidade_id, modalidade, valor_estimado, encerramento, situacao, orgao, "
+        "orgao_frase, primeiro_visto, srp, res_status FROM contratacoes")}
+    existentes = {k: v["atualizacao"] for k, v in todas.items()}
     ultima = (d1.consultar("SELECT max(inicio) m FROM coletas WHERE erros = 0") or [{}])[0].get("m")
     log(f"{len(existentes)} licitações no banco; última coleta: {ultima}")
     estado = {"ids": existentes, "ultima": ultima}
+
+    if a.so_resumo:
+        base = (d1.consultar("SELECT min(fim) f FROM coletas WHERE coalesce(tipo,'completa')='completa' AND abrangencia='nacional' AND erros=0") or [{}])[0].get("f")
+        meta_base, painel = calcular_resumo(list(todas.values()), agora, base)
+        d1.executar_texto(sql_resumo(meta_base, painel, agora))
+        log(f"Resumo recalculado: {meta_base['abertas']} abertas.")
+        return
 
     recebidos = {}
     if a.tipo == "completa":
@@ -348,6 +430,15 @@ def principal():
         arq = Path(tmp) / "coleta.sql"
         arq.write_text(registro + "\n", encoding="utf-8")
         escritas += d1.executar_arquivo(arq)
+    # resumo da tela inicial com o que acabou de ser gravado (sem reler a tabela)
+    for pid, it in recebidos.items():
+        linha = montar_linha(it)
+        atual = todas.get(pid) or {"pncp_id": pid, "primeiro_visto": agora, "res_status": None}
+        atual.update(linha)
+        todas[pid] = atual
+    base = (d1.consultar("SELECT min(fim) f FROM coletas WHERE coalesce(tipo,'completa')='completa' AND abrangencia='nacional' AND erros=0") or [{}])[0].get("f")
+    meta_base, painel = calcular_resumo(list(todas.values()), agora_s=iso(agora_br()), base=base)
+    d1.executar_texto(sql_resumo(meta_base, painel, iso(agora_br())))
     log(f"Concluído: {novos} novas, {alterados} alteradas, {len(falhas)} falhas, ~{escritas} gravações no D1.")
     if a.tipo == "completa" and len(falhas) > 8:
         log("Muitas combinações falharam: marcando a execução como com problema.")
