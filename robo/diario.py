@@ -17,7 +17,7 @@ import robo                      # D1, q(), log(), agora_br()
 import db                        # noqa: E402  (módulos do LicitaOne)
 import mercado, oportunidades, resultados  # noqa: E402
 
-LIMITE_MUDANCAS = 10000          # trava: cada linha mudada custa 2 a 4 gravações no D1 (limite grátis de 100 mil por dia, dividido com a coleta de hora em hora)
+LIMITE_MUDANCAS = 5000           # trava padrão (cada linha mudada custa 2 a 4 gravações no D1; roda 2x por dia)
 TAM = 5000
 
 # tabela -> colunas que identificam a linha (para ler em ordem, de pouco em pouco)
@@ -119,6 +119,7 @@ def principal():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--alvo", choices=["remote", "local"], required=True)
     ap.add_argument("--minutos", type=float, default=150, help="tempo total de trabalho (sem contar a cópia e a gravação)")
+    ap.add_argument("--limite", type=int, default=LIMITE_MUDANCAS, help="máximo de linhas mudadas por rodada")
     ap.add_argument("--pasta-wrangler", default=str(AQUI))
     ap.add_argument("--so-copiar", action="store_true", help="só copia os dados e mostra as contagens (teste)")
     a = ap.parse_args()
@@ -146,7 +147,7 @@ def principal():
     cfg = db.carregar_config()
     fim = time.monotonic() + a.minutos * 60
     restante = lambda: fim - time.monotonic()
-    cheio = lambda: contar_mudancas(con) >= LIMITE_MUDANCAS
+    cheio = lambda: contar_mudancas(con) >= a.limite
 
     # 1) Mercado: pedidos da tela primeiro, depois os tipos de item mais antigos (renova o que tem mais de 30 dias)
     robo.log("Mercado: coletando preços novos...")
