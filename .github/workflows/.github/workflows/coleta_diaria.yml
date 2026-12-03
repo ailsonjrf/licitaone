@@ -1,0 +1,30 @@
+name: Coleta diária (Mercado, Oportunidades e Resultados)
+
+on:
+  # O horário (06h e 18h, Brasília) é disparado pela Cloudflare (agente licitaone-agenda).
+  workflow_dispatch:           # permite rodar à mão pelo botão "Run workflow"
+
+concurrency:
+  group: diario-licitaone
+  cancel-in-progress: false
+
+jobs:
+  diario:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      TZ: America/Sao_Paulo    # os horários do banco são os de Brasília
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Atualizar Mercado, Oportunidades e Resultados
+        working-directory: robo
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python diario.py --alvo remote --minutos 120 --limite 5000
