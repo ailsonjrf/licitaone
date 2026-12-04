@@ -10,6 +10,8 @@ Uso:
 """
 import argparse
 import json
+import re
+import unicodedata
 import os
 import subprocess
 import sys
@@ -165,6 +167,49 @@ def faixa(v):
     return 1 if v < 50000 else 2 if v < 200000 else 3 if v < 1000000 else 4 if v < 5000000 else 5
 
 
+def _norm_objeto(t):
+    """Objeto sem o que muda de um portal para outro: prefixo entre colchetes, 'registro de preços', 'contratação de empresa'."""
+    t = re.sub(r"\[[^\]]*\]", " ", (t or "").lower())
+    t = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+    t = re.sub(r"[^a-z0-9]+", " ", t)
+    t = re.sub(r"\bregistro de precos?\b", " ", t)
+    t = re.sub(r"^\s*(contratacao de empresa( especializada)?|empresa especializada)( para| em| na| no)?( a| o)?\b", " ", t)
+    return re.sub(r"\s+", " ", t).strip()[:40]
+
+
+def marcar_duplicadas(linhas, agora_s):
+    """A mesma licitação publicada mais de uma vez (município, valor e começo do objeto iguais, mesmo por órgãos
+    diferentes ou com prazo ajustado): fica visível só a de menor número, as outras recebem dup=1.
+    Devolve o SQL das mudanças e já atualiza as linhas em memória (o resumo conta só dup=0)."""
+    grupos = {}
+    for r in linhas:
+        v = r.get("valor_estimado")
+        if not v or (r.get("encerramento") or "") < agora_s:
+            continue
+        chave = (r.get("municipio"), r.get("uf"), round(v, 2), _norm_objeto(r.get("objeto")))
+        if len(chave[3]) < 15:
+            continue
+        grupos.setdefault(chave, []).append(r)
+    quer = {}
+    for rs in grupos.values():
+        rs.sort(key=lambda r: r["pncp_id"])
+        for i, r in enumerate(rs):
+            quer[r["pncp_id"]] = 1 if i else 0
+    mudar = {0: [], 1: []}
+    for r in linhas:
+        if (r.get("encerramento") or "") < agora_s:
+            continue
+        novo = quer.get(r["pncp_id"], 0)
+        if (r.get("dup") or 0) != novo:
+            mudar[novo].append(r["pncp_id"])
+            r["dup"] = novo
+    sql = []
+    for valor, ids in mudar.items():
+        for i in range(0, len(ids), 200):
+            sql.append(f"UPDATE contratacoes SET dup = {valor} WHERE pncp_id IN ({','.join(q(x) for x in ids[i:i + 200])});")
+    return "\n".join(sql) + ("\n" if sql else ""), len(mudar[1])
+
+
 def calcular_resumo(linhas, agora_s, base):
     """Números da tela inicial (os mesmos do /api/meta e /api/painel sem filtro), calculados aqui uma vez
     por coleta, para o site não varrer a tabela inteira a cada visita."""
@@ -172,7 +217,7 @@ def calcular_resumo(linhas, agora_s, base):
     em48 = iso(ab + timedelta(days=2))
     ate31 = (ab + timedelta(days=31)).strftime("%Y-%m-%d")
     ha1d = iso(ab - timedelta(days=1))
-    abertas = [r for r in linhas if (r.get("encerramento") or "") >= agora_s and (r.get("situacao") or "") not in INATIVAS]
+    abertas = [r for r in linhas if (r.get("encerramento") or "") >= agora_s and (r.get("situacao") or "") not in INATIVAS and not r.get("dup")]
 
     def soma(rs):
         return round(sum(r.get("valor_estimado") or 0 for r in rs), 2)
@@ -378,7 +423,7 @@ def principal():
     d1.executar_texto(DDL)
     todas = {r["pncp_id"]: r for r in d1.consultar(
         "SELECT pncp_id, atualizacao, uf, modalidade_id, modalidade, valor_estimado, encerramento, situacao, orgao, "
-        "orgao_frase, primeiro_visto, srp, res_status FROM contratacoes")}
+        "orgao_frase, primeiro_visto, srp, res_status, municipio, objeto, dup FROM contratacoes")}
     existentes = {k: v["atualizacao"] for k, v in todas.items()}
     ultima = (d1.consultar("SELECT max(inicio) m FROM coletas WHERE erros = 0") or [{}])[0].get("m")
     log(f"{len(existentes)} licitações no banco; última coleta: {ultima}")
@@ -386,6 +431,10 @@ def principal():
 
     if a.so_resumo:
         base = (d1.consultar("SELECT min(fim) f FROM coletas WHERE coalesce(tipo,'completa')='completa' AND abrangencia='nacional' AND erros=0") or [{}])[0].get("f")
+        sql_dup, n_dup = marcar_duplicadas(list(todas.values()), agora)
+        if sql_dup:
+            d1.executar_texto(sql_dup)
+        log(f"Duplicadas escondidas: {n_dup}.")
         meta_base, painel = calcular_resumo(list(todas.values()), agora, base)
         d1.executar_texto(sql_resumo(meta_base, painel, agora))
         log(f"Resumo recalculado: {meta_base['abertas']} abertas.")
@@ -440,6 +489,10 @@ def principal():
         atual.update(linha)
         todas[pid] = atual
     base = (d1.consultar("SELECT min(fim) f FROM coletas WHERE coalesce(tipo,'completa')='completa' AND abrangencia='nacional' AND erros=0") or [{}])[0].get("f")
+    sql_dup, n_dup = marcar_duplicadas(list(todas.values()), iso(agora_br()))
+    if sql_dup:
+        d1.executar_texto(sql_dup)
+    log(f"Duplicadas escondidas: {n_dup}.")
     meta_base, painel = calcular_resumo(list(todas.values()), agora_s=iso(agora_br()), base=base)
     d1.executar_texto(sql_resumo(meta_base, painel, iso(agora_br())))
     log(f"Concluído: {novos} novas, {alterados} alteradas, {len(falhas)} falhas, ~{escritas} gravações no D1.")
