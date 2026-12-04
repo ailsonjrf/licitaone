@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS cache_api (chave TEXT PRIMARY KEY, json TEXT, buscado
 """
 FAIXAS = ["Não informado", "Até R$ 50 mil", "R$ 50–200 mil", "R$ 200 mil–1 mi", "R$ 1–5 mi", "Acima de R$ 5 mi"]
 INATIVAS = ("Suspensa", "Revogada", "Anulada")
+ATIPICO = 1e9      # edital acima de R$ 1 bilhão: quase sempre erro de digitação; distorce o total
 
 
 def faixa(v):
@@ -195,6 +196,8 @@ def calcular_resumo(linhas, agora_s, base):
                  "novas": sum(1 for r in abertas if (r.get("primeiro_visto") or "") >= ha1d and (r.get("primeiro_visto") or "") > (base or "9999")),
                  "sigilosas": sum(1 for r in abertas if r.get("valor_estimado") is None),
                  "srp": sum(r.get("srp") or 0 for r in abertas),
+                 "atipicas": sum(1 for r in abertas if (r.get("valor_estimado") or 0) >= ATIPICO),
+                 "valor_atipicas": round(sum((r.get("valor_estimado") or 0) for r in abertas if (r.get("valor_estimado") or 0) >= ATIPICO), 2),
                  "fracassadas": sum(1 for r in abertas if r.get("res_status") == "fracassada"),
                  "desertas": sum(1 for r in abertas if r.get("res_status") == "deserta"),
                  "parciais": sum(1 for r in abertas if r.get("res_status") == "parcial")},
