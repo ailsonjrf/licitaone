@@ -257,10 +257,38 @@ def calcular_resumo(linhas, agora_s, base):
     return {"abertas": len(abertas), "ufs": ufs_meta, "modalidades": mods_meta}, painel
 
 
-def sql_resumo(meta_base, painel, agora_s):
+CAMPOS_FUNIL = ("pncp_id", "orgao", "orgao_frase", "objeto", "objeto_frase", "municipio", "uf", "valor_estimado", "encerramento", "modalidade")
+
+
+def calcular_funil(linhas, agora_s):
+    """Funil de prazos do painel, dia a dia nos próximos 32 dias: quantidade, valor sem os atípicos e as 3 maiores
+    de cada dia, para o Brasil e para cada estado. O site junta os dias em faixas (hoje, amanhã, 2–6 dias…) na hora
+    da visita, então o funil continua certo mesmo entre uma coleta e outra."""
+    ate = (agora_br() + timedelta(days=32)).strftime("%Y-%m-%d")
+    abertas = [r for r in linhas if agora_s <= (r.get("encerramento") or "") < ate
+               and (r.get("situacao") or "") not in INATIVAS and not r.get("dup")]
+    def por_dia(rs):
+        dias = {}
+        for r in rs:
+            dias.setdefault(r["encerramento"][:10], []).append(r)
+        saida = {}
+        for d, grupo in sorted(dias.items()):
+            normais = [r for r in grupo if (r.get("valor_estimado") or 0) < ATIPICO]
+            top = sorted((r for r in normais if r.get("valor_estimado")), key=lambda r: -r["valor_estimado"])[:3]
+            saida[d] = {"n": len(grupo), "valor": round(sum(r.get("valor_estimado") or 0 for r in normais), 2),
+                        "itens": [{c: r.get(c) for c in CAMPOS_FUNIL} for r in top]}
+        return saida
+    por_uf = {}
+    for r in abertas:
+        por_uf.setdefault(r.get("uf") or "", []).append(r)
+    return {"funil": por_dia(abertas), **{f"funil:{u}": por_dia(rs) for u, rs in por_uf.items() if u}}
+
+
+def sql_resumo(meta_base, painel, agora_s, funil=None):
+    pares = [("meta_base", meta_base), ("painel", painel)] + list((funil or {}).items())
     return "\n".join(
         f"INSERT OR REPLACE INTO resumo (chave, json, atualizado_em) VALUES ({q(k)},{q(json.dumps(v, ensure_ascii=False))},{q(agora_s)});"
-        for k, v in (("meta_base", meta_base), ("painel", painel))) + "\nDELETE FROM cache_api;\n"
+        for k, v in pares) + "\nDELETE FROM cache_api;\n"
 
 
 def q(v):
@@ -423,7 +451,7 @@ def principal():
     d1.executar_texto(DDL)
     todas = {r["pncp_id"]: r for r in d1.consultar(
         "SELECT pncp_id, atualizacao, uf, modalidade_id, modalidade, valor_estimado, encerramento, situacao, orgao, "
-        "orgao_frase, primeiro_visto, srp, res_status, municipio, objeto, dup FROM contratacoes")}
+        "orgao_frase, primeiro_visto, srp, res_status, municipio, objeto, objeto_frase, dup FROM contratacoes")}
     existentes = {k: v["atualizacao"] for k, v in todas.items()}
     ultima = (d1.consultar("SELECT max(inicio) m FROM coletas WHERE erros = 0") or [{}])[0].get("m")
     log(f"{len(existentes)} licitações no banco; última coleta: {ultima}")
@@ -436,7 +464,7 @@ def principal():
             d1.executar_texto(sql_dup)
         log(f"Duplicadas escondidas: {n_dup}.")
         meta_base, painel = calcular_resumo(list(todas.values()), agora, base)
-        d1.executar_texto(sql_resumo(meta_base, painel, agora))
+        d1.executar_texto(sql_resumo(meta_base, painel, agora, calcular_funil(list(todas.values()), agora)))
         log(f"Resumo recalculado: {meta_base['abertas']} abertas.")
         return
 
@@ -494,7 +522,7 @@ def principal():
         d1.executar_texto(sql_dup)
     log(f"Duplicadas escondidas: {n_dup}.")
     meta_base, painel = calcular_resumo(list(todas.values()), agora_s=iso(agora_br()), base=base)
-    d1.executar_texto(sql_resumo(meta_base, painel, iso(agora_br())))
+    d1.executar_texto(sql_resumo(meta_base, painel, iso(agora_br()), calcular_funil(list(todas.values()), iso(agora_br()))))
     log(f"Concluído: {novos} novas, {alterados} alteradas, {len(falhas)} falhas, ~{escritas} gravações no D1.")
     if a.tipo == "completa" and len(falhas) > 8:
         log("Muitas combinações falharam: marcando a execução como com problema.")
