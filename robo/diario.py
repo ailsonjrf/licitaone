@@ -115,6 +115,21 @@ def montar_sql(con):
     return cmds
 
 
+def sql_contagem_central(agora):
+    """Selo da Central de Oportunidades (resumo 'opo_contagem'): quantas não lidas vencem em cada data.
+    Calculado dentro do D1, depois de gravar, para contar também o que alguém marcou como lida enquanto o robô
+    rodava. Mesma regra de lib/oportunidades.js (função onde): ativa, não vencida, fracasso por preço baixo/outro
+    ou preço com desvio >= limiar. O site soma só as datas que ainda não venceram."""
+    a = robo.q(agora)
+    limiar = ("(SELECT max(10, min(300, coalesce((SELECT CAST(valor AS INTEGER) FROM meta_kv WHERE chave='opo_limiar' "
+              "AND (valor GLOB '[0-9]*' OR valor GLOB '-[0-9]*')), 20))) v)")
+    return ("INSERT OR REPLACE INTO resumo (chave, json, atualizado_em) "
+            f"SELECT 'opo_contagem', json_object('limiar', l.v, 'expira', json((SELECT coalesce(json_group_object(e, n), '{{}}') FROM "
+            f"(SELECT o.expira_em e, count(*) n FROM oportunidades o WHERE o.ativa=1 AND o.lida=0 AND o.expira_em >= {a} "
+            "AND ((o.tipo='fracasso' AND o.motivo IN ('preco_baixo','outro')) OR (o.tipo='preco' AND o.desvio >= l.v)) "
+            f"GROUP BY o.expira_em))), 'calculado_em', {a}), {a} FROM {limiar} l;")
+
+
 def principal():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--alvo", choices=["remote", "local"], required=True)
@@ -197,7 +212,9 @@ def principal():
     robo.log("Gravando na nuvem o que mudou...")
     cmds = montar_sql(con)
     robo.log(f"  {len(cmds)} comandos ({contar_mudancas(con)} linhas mudadas).")
-    cmds.append(f"INSERT OR REPLACE INTO meta_kv (chave, valor) VALUES ('opo_ultima', {robo.q(robo.iso(robo.agora_br()))});")
+    ultima = robo.iso(robo.agora_br())
+    cmds.append(f"INSERT OR REPLACE INTO meta_kv (chave, valor) VALUES ('opo_ultima', {robo.q(ultima)});")
+    cmds.append(sql_contagem_central(ultima))   # por último: o selo já conta o que acabou de ser gravado
     escritas = 0
     with tempfile.TemporaryDirectory() as t:
         for i in range(0, len(cmds), 4000):

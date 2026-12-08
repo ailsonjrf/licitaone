@@ -293,7 +293,14 @@ def sql_resumo(meta_base, painel, agora_s, funil=None):
     pares = [("meta_base", meta_base), ("painel", painel)] + list((funil or {}).items())
     return "\n".join(
         f"INSERT OR REPLACE INTO resumo (chave, json, atualizado_em) VALUES ({q(k)},{q(json.dumps(v, ensure_ascii=False))},{q(agora_s)});"
-        for k, v in pares) + "\nDELETE FROM cache_api;\n"
+        for k, v in pares) + "\n" + LIMPAR_CACHE
+
+
+# Respostas guardadas que dependem das licitações saem a cada coleta. Ficam as de longa duração que não dependem
+# delas: preços de item (24 h, consulta externa), interpretação do tema no catálogo (24 h) e as do Mercado
+# (essas o robô diário apaga quando atualiza os preços do Mercado).
+LIMPAR_CACHE = ("DELETE FROM cache_api WHERE chave NOT LIKE 'precos:%' AND chave NOT LIKE 'interp:%' "
+                "AND chave NOT LIKE 'mercado:%' AND chave NOT LIKE 'mercado-status:%';\n")
 
 
 def q(v):
