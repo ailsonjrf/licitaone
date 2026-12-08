@@ -222,6 +222,11 @@ def calcular_resumo(linhas, agora_s, base):
     def soma(rs):
         return round(sum(r.get("valor_estimado") or 0 for r in rs), 2)
 
+    def soma_sem_atipicos(rs):
+        """Soma dos gráficos (estado, órgão, faixa, modalidade, prazo): sem os editais de R$ 1 bi ou mais,
+        quase sempre erro de digitação (um só edital do AC de R$ 893 bi pintava o estado inteiro)."""
+        return round(sum(r.get("valor_estimado") or 0 for r in rs if (r.get("valor_estimado") or 0) < ATIPICO), 2)
+
     def agrupar(rs, chave):
         g = {}
         for r in rs:
@@ -234,7 +239,7 @@ def calcular_resumo(linhas, agora_s, base):
     prazos = agrupar([r for r in abertas if r["encerramento"] < ate31 and r["encerramento"] >= agora_s],
                      lambda r: r["encerramento"][:10])
     faixas = agrupar(abertas, lambda r: faixa(r.get("valor_estimado")))
-    orgs = sorted(agrupar(abertas, lambda r: r.get("orgao")).items(), key=lambda t: (-len(t[1]), -soma(t[1])))[:8]
+    orgs = sorted(agrupar(abertas, lambda r: r.get("orgao")).items(), key=lambda t: (-len(t[1]), -soma_sem_atipicos(t[1])))[:8]
     painel = {
         "kpis": {"total": len(abertas), "valor": soma(abertas),
                  "urgentes": sum(1 for r in abertas if r["encerramento"] <= em48),
@@ -246,12 +251,12 @@ def calcular_resumo(linhas, agora_s, base):
                  "fracassadas": sum(1 for r in abertas if r.get("res_status") == "fracassada"),
                  "desertas": sum(1 for r in abertas if r.get("res_status") == "deserta"),
                  "parciais": sum(1 for r in abertas if r.get("res_status") == "parcial")},
-        "prazos": [{"dia": d, "n": len(rs), "valor": soma(rs)} for d, rs in sorted(prazos.items())],
-        "modalidades": [{"id": m["id"], "nome": m["nome"], "n": m["n"], "valor": soma(mods[m["id"]])} for m in mods_meta],
-        "faixas": [{"id": f, "nome": FAIXAS[f], "n": len(rs), "valor": soma(rs)} for f, rs in sorted(faixas.items())],
-        "orgaos": [{"orgao": o, "uf": rs[0].get("uf"), "orgao_frase": rs[0].get("orgao_frase") or o, "n": len(rs), "valor": soma(rs)}
+        "prazos": [{"dia": d, "n": len(rs), "valor": soma_sem_atipicos(rs)} for d, rs in sorted(prazos.items())],
+        "modalidades": [{"id": m["id"], "nome": m["nome"], "n": m["n"], "valor": soma_sem_atipicos(mods[m["id"]])} for m in mods_meta],
+        "faixas": [{"id": f, "nome": FAIXAS[f], "n": len(rs), "valor": soma_sem_atipicos(rs)} for f, rs in sorted(faixas.items())],
+        "orgaos": [{"orgao": o, "uf": rs[0].get("uf"), "orgao_frase": rs[0].get("orgao_frase") or o, "n": len(rs), "valor": soma_sem_atipicos(rs)}
                    for o, rs in orgs],
-        "ufs": [{"uf": u, "n": len(rs), "valor": soma(rs)} for u, rs in agrupar(abertas, lambda r: r.get("uf")).items()],
+        "ufs": [{"uf": u, "n": len(rs), "valor": soma_sem_atipicos(rs)} for u, rs in agrupar(abertas, lambda r: r.get("uf")).items()],
         "municipios": [],
     }
     return {"abertas": len(abertas), "ufs": ufs_meta, "modalidades": mods_meta}, painel
