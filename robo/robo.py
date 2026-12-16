@@ -153,6 +153,25 @@ class D1:
         return sum((b.get("meta") or {}).get("rows_written", 0) for b in res)
 
 
+COLUNAS_ESTADO = ("pncp_id, atualizacao, uf, modalidade_id, modalidade, valor_estimado, encerramento, situacao, orgao, "
+                  "orgao_frase, primeiro_visto, srp, res_status, municipio, objeto, objeto_frase, dup")
+LOTE_LEITURA = 5000   # o D1 recusa resposta acima de 50 MB; em lotes pequenos a tabela pode crescer
+
+
+def ler_contratacoes(d1, lote=LOTE_LEITURA):
+    """Lê o estado de contratacoes em lotes (pela chave pncp_id), em vez de uma resposta só."""
+    todas, ultimo = {}, ""
+    while True:
+        chave = ultimo.replace("'", "''")
+        linhas = d1.consultar(f"SELECT {COLUNAS_ESTADO} FROM contratacoes "
+                              f"WHERE pncp_id > '{chave}' ORDER BY pncp_id LIMIT {int(lote)}")
+        for r in linhas:
+            todas[r["pncp_id"]] = r
+        if len(linhas) < lote:
+            return todas
+        ultimo = linhas[-1]["pncp_id"]
+
+
 DDL = """CREATE TABLE IF NOT EXISTS resumo (chave TEXT PRIMARY KEY, json TEXT, atualizado_em TEXT);
 CREATE TABLE IF NOT EXISTS cache_api (chave TEXT PRIMARY KEY, json TEXT, buscado_em TEXT);
 """
@@ -461,9 +480,7 @@ def principal():
     agora = inicio
     log(f"Lendo o estado atual do banco ({a.alvo})...")
     d1.executar_texto(DDL)
-    todas = {r["pncp_id"]: r for r in d1.consultar(
-        "SELECT pncp_id, atualizacao, uf, modalidade_id, modalidade, valor_estimado, encerramento, situacao, orgao, "
-        "orgao_frase, primeiro_visto, srp, res_status, municipio, objeto, objeto_frase, dup FROM contratacoes")}
+    todas = ler_contratacoes(d1)
     existentes = {k: v["atualizacao"] for k, v in todas.items()}
     ultima = (d1.consultar("SELECT max(inicio) m FROM coletas WHERE erros = 0") or [{}])[0].get("m")
     log(f"{len(existentes)} licitações no banco; última coleta: {ultima}")
