@@ -243,7 +243,7 @@ def parecidas(con, linha, maximo=2):
         if len(comum) >= min(3, len(base)) and cobertura >= 0.5:
             achadas.append((cobertura, {"pncp_id": c["pncp_id"], "objeto": c["objeto"], "encerramento": c["encerramento"],
                                        "valor_estimado": c["valor_estimado"], "modalidade": c["modalidade"],
-                                       "link_pncp": f"https://pncp.gov.br/app/editais/{c['cnpj']}/{c['ano']}/{c['seq']}"}))
+                                       "link_pncp": f"https://www.pncp.gov.br/app/editais/{c['cnpj']}/{c['ano']}/{c['seq']}"}))
     achadas.sort(key=lambda t: -t[0])
     return [a for _, a in achadas[:maximo]]
 

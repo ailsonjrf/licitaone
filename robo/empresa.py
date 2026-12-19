@@ -222,7 +222,7 @@ def licitacoes_do_orgao(cnpj, limite=6):
             f"SELECT c.pncp_id, c.objeto, c.encerramento, c.valor_estimado, c.modalidade, c.ano, c.seq {base} "
             "ORDER BY c.encerramento LIMIT ?", (cnpj, agora, limite))]
         for i in itens:
-            i["link_pncp"] = f"https://pncp.gov.br/app/editais/{cnpj}/{i.pop('ano')}/{i.pop('seq')}"
+            i["link_pncp"] = f"https://www.pncp.gov.br/app/editais/{cnpj}/{i.pop('ano')}/{i.pop('seq')}"
         return {"abertas": total, "ja_vistas": total_geral, "proximas": itens}
     finally:
         con.close()

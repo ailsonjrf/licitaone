@@ -14,6 +14,7 @@ import re
 import unicodedata
 import os
 import subprocess
+import ssl
 import sys
 import tempfile
 import threading
@@ -94,13 +95,31 @@ class Ritmo:
 ritmo = Ritmo()
 
 
+# Portal PNCP: desde 19/12/2026 o certificado só vale para "www.pncp.gov.br". Cada execução começa pelo endereço
+# oficial e só troca para o outro se o certificado for recusado; quando o portal corrigir, volta sozinho.
+_PNCP = {"host": "pncp.gov.br"}
+
+
+def abrir_pncp(req, timeout):
+    def pedir():
+        url = re.sub(r"//(www\.)?pncp\.gov\.br/", f"//{_PNCP['host']}/", req.full_url)
+        return urllib.request.urlopen(urllib.request.Request(url, headers=dict(req.header_items())), timeout=timeout)
+    try:
+        return pedir()
+    except urllib.error.URLError as e:
+        if not isinstance(e.reason, ssl.SSLCertVerificationError):
+            raise
+        _PNCP["host"] = "pncp.gov.br" if _PNCP["host"].startswith("www.") else "www.pncp.gov.br"
+        return pedir()
+
+
 def http_json(url, tentativas=4, timeout=90, tentativas_429=8):
     espera, falhas, bloqueios, erro = 5, 0, 0, ""
     while True:
         ritmo.aguardar_vez()
         try:
             req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with abrir_pncp(req, timeout) as r:
                 corpo = r.read()
                 ritmo.sucesso()
                 return None if r.status == 204 or not corpo else json.loads(corpo.decode("utf-8"))

@@ -360,7 +360,7 @@ def _fmt(r):
     d["orgao"] = texto.caixa_nome(d["orgao"] or "")
     d["modalidade"] = db.MODALIDADES.get(d["modalidade_id"]) or d["modalidade"]
     m = re.fullmatch(r"(\d{14})-\d+-(\d+)/(\d{4})", d.get("reaberta") or "")
-    d["reaberta_link"] = f"https://pncp.gov.br/app/editais/{m.group(1)}/{m.group(3)}/{int(m.group(2))}" if m else None
+    d["reaberta_link"] = f"https://www.pncp.gov.br/app/editais/{m.group(1)}/{m.group(3)}/{int(m.group(2))}" if m else None
     est, med, qtd = d["estimado"], d["ref_mediana"], d["quantidade"]
     d["folga_unit"] = (est - med) if est and med else None
     d["folga_total"] = (est - med) * qtd if est and med and qtd else None
@@ -384,7 +384,7 @@ def listar(tipo=None, modalidade=None, uf=None, lida=None, ordem="desvio", agrup
         itens = []
         for r in linhas:
             d = _fmt(r)
-            d["link_pncp"] = f"https://pncp.gov.br/app/editais/{r['cnpj']}/{r['ano']}/{r['seq']}" if r["cnpj"] else None
+            d["link_pncp"] = f"https://www.pncp.gov.br/app/editais/{r['cnpj']}/{r['ano']}/{r['seq']}" if r["cnpj"] else None
             for k in ("cnpj", "ano", "seq"):
                 d.pop(k, None)
             itens.append(d)
