@@ -173,7 +173,7 @@ class D1:
 
 
 COLUNAS_ESTADO = ("pncp_id, atualizacao, uf, modalidade_id, modalidade, valor_estimado, encerramento, situacao, orgao, "
-                  "orgao_frase, primeiro_visto, srp, res_status, municipio, objeto, objeto_frase, dup")
+                  "orgao_frase, primeiro_visto, srp, res_status, municipio, objeto, objeto_frase, dup, unidade")
 LOTE_LEITURA = 5000   # o D1 recusa resposta acima de 50 MB; em lotes pequenos a tabela pode crescer
 
 
@@ -378,9 +378,13 @@ def montar_linha(item):
     }
 
 
-def comandos(linha, novo, agora):
-    """SQL para gravar uma licitação: nova (insere) ou alterada (atualiza). O índice de busca só ganha
-    a versão nova; a antiga fica (a busca usa IN, então duplicata não repete resultado)."""
+TEXTOS_BUSCA = ("objeto", "orgao", "unidade", "municipio")
+
+
+def comandos(linha, novo, agora, antigo=None):
+    """SQL para gravar uma licitação: nova (insere) ou alterada (atualiza). Na alterada, o índice de busca só
+    ganha uma cópia nova se algum texto da busca mudou (quase nunca: só a data ou a situação costumam mudar).
+    A cópia antiga fica (apagar por pncp_id varreria o índice inteiro; a busca usa IN, então não repete resultado)."""
     fts = ("INSERT INTO contratacoes_fts (pncp_id, objeto, orgao, unidade, municipio) VALUES "
            f"({q(linha['pncp_id'])},{q(linha['objeto'])},{q(linha['orgao'])},{q(linha['unidade'])},{q(linha['municipio'])});")
     if novo:
@@ -388,7 +392,10 @@ def comandos(linha, novo, agora):
         vals = [linha[c] for c in COLUNAS] + [agora, agora]
         return [f"INSERT OR IGNORE INTO contratacoes ({','.join(cols)}) VALUES ({','.join(q(v) for v in vals)});", fts]
     sets = ",".join(f"{c}={q(linha[c])}" for c in COLUNAS if c != "pncp_id")
-    return [f"UPDATE contratacoes SET {sets},ultimo_visto={q(agora)} WHERE pncp_id={q(linha['pncp_id'])};", fts]
+    upd = f"UPDATE contratacoes SET {sets},ultimo_visto={q(agora)} WHERE pncp_id={q(linha['pncp_id'])};"
+    if antigo is not None and all((antigo.get(c) or None) == (linha[c] or None) for c in TEXTOS_BUSCA):
+        return [upd]
+    return [upd, fts]
 
 
 # ---------------------------------------------------------------- coleta
@@ -537,7 +544,7 @@ def principal():
             stmts += comandos(linha, True, agora)
         elif existentes[pid] != linha["atualizacao"]:
             alterados += 1
-            stmts += comandos(linha, False, agora)
+            stmts += comandos(linha, False, agora, todas[pid])
     log(f"Para gravar: {novos} novas, {alterados} alteradas.")
     if novos + alterados > LIMITE_LINHAS:
         log(f"Trava de segurança: {novos + alterados} linhas passam do limite de {LIMITE_LINHAS}. Nada foi gravado.")
