@@ -15,5 +15,6 @@
   "passado_dias_foco": 60,
   "passado_dias_outros": 30,
   "passado_outros_estados": true,
-  "passado_ligado": false
+  "passado_ligado": false,
+  "limpeza_encerradas_dias": 30
 }

@@ -26,3 +26,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: python robo.py rapida --alvo remote
+      # Só age na rodada das 21h (depois que o limite diário do banco zera), na mesma fila das coletas
+      - name: Limpar encerradas há mais de 30 dias
+        working-directory: robo
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python limpeza.py --alvo remote --so-noite
