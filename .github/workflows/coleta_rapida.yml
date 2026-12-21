@@ -28,6 +28,7 @@ jobs:
         run: python robo.py rapida --alvo remote
       # Só age na rodada das 21h (depois que o limite diário do banco zera), na mesma fila das coletas
       - name: Limpar encerradas há mais de 30 dias
+        if: ${{ !cancelled() }}
         working-directory: robo
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
