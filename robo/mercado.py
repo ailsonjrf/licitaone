@@ -49,7 +49,7 @@ def _linhas(pdm, uf, ini, fim):
         pagina += 1
         params = {"pagina": pagina, "tamanhoPagina": 500, "tipo": "codigoPdm", "codigo": pdm, "estado": uf,
                   "dataCompraInicio": ini, "dataCompraFim": fim}
-        _, d = coletor.http_json(f"{PRECO}?{urllib.parse.urlencode(params)}", tentativas=3, timeout=90)
+        d = coletor.lista_json(f"{PRECO}?{urllib.parse.urlencode(params)}", tentativas=3, timeout=90)
         rs = (d or {}).get("resultado") or []
         yield from rs
         if not rs or pagina >= ((d or {}).get("totalPaginas") or 1):
@@ -288,7 +288,7 @@ def precos_item(codigo, uf=None, atualizar=False, horas=CACHE_PRECOS_HORAS, prio
                 linhas = []
                 for pg in range(1, 4):
                     params = {"pagina": pg, "tamanhoPagina": 500, "tipo": "codigoItemCatalogo", "codigo": codigo, "dataCompraInicio": ini}
-                    _, d = coletor.http_json(f"{PRECO}?{urllib.parse.urlencode(params)}", tentativas=2, timeout=60, prioridade=prioridade)
+                    d = coletor.lista_json(f"{PRECO}?{urllib.parse.urlencode(params)}", tentativas=2, timeout=60, prioridade=prioridade)
                     rs = (d or {}).get("resultado") or []
                     linhas += [{k: x.get(k) for k in ("dataResultado", "precoUnitario", "quantidade", "niFornecedor", "nomeFornecedor", "estado",
                                                        "municipio", "nomeOrgao", "siglaUnidadeFornecimento", "capacidadeUnidadeFornecimento", "marca",

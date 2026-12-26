@@ -131,8 +131,8 @@ def http_json(url, tentativas=4, timeout=90, tentativas_429=8):
                 ra = e.headers.get("Retry-After", "")
                 ritmo.bloqueado(int(ra) if ra.isdigit() else None)
                 continue
-            if e.code < 500:
-                return None
+            # As consultas daqui são listagens: sem resultado, o PNCP responde 204. Qualquer erro HTTP (403, 400, 500...)
+            # é recusa ou falha dele; devolver "vazio" fazia a coleta terminar com zero licitações e zero erros.
             erro = f"HTTP {e.code}"
         except Exception as e:
             erro = type(e).__name__
@@ -530,8 +530,9 @@ def principal():
         consultas, falhas, abrangencia = coletar_rapida(recebidos, estado, agora)
     log(f"Recebidas do PNCP: {len(recebidos)} licitações em {consultas} consultas, {len(falhas)} falhas.")
 
-    # Trava de segurança: coleta que não trouxe nada e teve falha não grava nada.
-    if not recebidos and falhas:
+    # Trava de segurança: coleta que não trouxe nada e teve falha não grava nada. A completa pergunta por todas as
+    # abertas do Brasil: zero licitações nela é sempre problema, mesmo sem nenhuma falha anotada.
+    if not recebidos and (falhas or a.tipo == "completa"):
         log("O PNCP não respondeu. Nada foi gravado e o banco ficou como estava.")
         sys.exit(1)
 

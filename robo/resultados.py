@@ -192,7 +192,7 @@ def preencher_janela(con, janela, log=print, hoje=None):
     while True:
         params = {"dataInicial": f"{ini:%Y%m%d}", "dataFinal": f"{fim:%Y%m%d}", "codigoModalidadeContratacao": mod,
                   "uf": uf, "pagina": pagina, "tamanhoPagina": 50}
-        _, dados = coletor.http_json(f"{URL_PUBLICACAO}?{urllib.parse.urlencode(params)}", tentativas=3, timeout=60)
+        dados = coletor.lista_json(f"{URL_PUBLICACAO}?{urllib.parse.urlencode(params)}", tentativas=3, timeout=60)
         lista = (dados or {}).get("data") or []
         for item in lista:
             vistos += 1

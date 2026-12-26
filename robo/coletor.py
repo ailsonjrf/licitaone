@@ -105,6 +105,11 @@ def abrir_pncp(req, timeout):
         return pedir()
 
 
+# Erros que falam só do registro pedido ("não cadastrada", "inválido"): quem chama trata como "sem dados".
+# Os outros 4xx (401, 403, 408...) são a fonte recusando a consulta: viram falha, para não parecer que não há nada.
+SEM_REGISTRO = (400, 404, 410, 422)
+
+
 def http_json(url, tentativas=4, timeout=90, tentativas_429=8, prioridade=False):
     """GET respeitando o ritmo global. Retorna (status, json|None).
 
@@ -132,7 +137,7 @@ def http_json(url, tentativas=4, timeout=90, tentativas_429=8, prioridade=False)
                 ra = e.headers.get("Retry-After", "")
                 ritmo.bloqueado(int(ra) if ra.isdigit() else None)
                 continue
-            if e.code < 500:
+            if e.code in SEM_REGISTRO:
                 return e.code, None
             erro = f"HTTP {e.code}"
         except Exception as e:  # timeout, conexão
@@ -142,6 +147,14 @@ def http_json(url, tentativas=4, timeout=90, tentativas_429=8, prioridade=False)
             raise RuntimeError(f"{erro} após {tentativas} tentativas")
         time.sleep(espera)
         espera = min(espera * 2, 60)
+
+
+def lista_json(url, **opcoes):
+    """GET de listagem. Lista vazia vem como 200 ou 204, então qualquer 4xx aqui é falha, nunca "sem dados"."""
+    status, dados = http_json(url, **opcoes)
+    if status >= 400:
+        raise RuntimeError(f"HTTP {status} na listagem")
+    return dados
 
 
 def baixar_combinacao(uf, modalidade, data_final, tamanho, ao_receber):
@@ -154,7 +167,7 @@ def baixar_combinacao(uf, modalidade, data_final, tamanho, ao_receber):
         if uf:
             params["uf"] = uf
         try:
-            _, dados = http_json(f"{URL_PROPOSTA}?{urllib.parse.urlencode(params)}")
+            dados = lista_json(f"{URL_PROPOSTA}?{urllib.parse.urlencode(params)}")
         except RuntimeError as e:
             raise RuntimeError(f"página {pagina}: {e} ({total} registros já gravados)") from None
         consultas += 1
@@ -318,7 +331,7 @@ def coletar_rapida(progresso=print, andamento=None):
                 params = {"dataInicial": desde.strftime("%Y%m%d"), "dataFinal": hoje.strftime("%Y%m%d"),
                           "codigoModalidadeContratacao": m, "pagina": pagina,
                           "tamanhoPagina": cfg.get("tamanho_pagina", 50)}
-                _, dados = http_json(f"{URL_ATUALIZACAO}?{urllib.parse.urlencode(params)}")
+                dados = lista_json(f"{URL_ATUALIZACAO}?{urllib.parse.urlencode(params)}")
                 consultas += 1
                 if not dados or not dados.get("data"):
                     break
